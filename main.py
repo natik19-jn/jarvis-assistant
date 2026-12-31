@@ -1,3 +1,5 @@
+import threading
+from core.clap_detector import start_double_clap_listener
 from datetime import datetime
 from ui.hud import JarvisHUD
 from core.wake_word import wait_for_wake_word
@@ -37,7 +39,11 @@ def jarvis_loop(hud: JarvisHUD):
     # Boot greeting (start hote hi bolega)
     hud.set_status("ONLINE — BOOTING", "#22c55e")
     say(get_greeting())
-
+    threading.Thread(
+        target=start_double_clap_listener,
+        args=(hud.manual_wake_event.set,),
+        daemon=True,
+    ).start()
     while True:
         # 1. Standby mode — Wake word ("jarvis", "jervis", "laadle") YA center circle tap
         woke_up = wait_for_wake_word(
