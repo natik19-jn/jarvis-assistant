@@ -1,30 +1,30 @@
-﻿import threading
-from datetime import datetime
-from ui.hud import JarvisHUD
-from core.wake_word import wait_for_wake_word
-from core.listener import listen
+﻿import datetime
+import threading
+
+from core.brain import ask_gemini
+from core.listener import listen_command
 from core.speaker import speak
-from core.brain import think
-from tools.file_organizer import organize_folder, undo_last_organize
-from tools.file_search import search_and_summarize
-from tools.system_control import (
-    open_app,
-    take_screenshot,
-    get_system_status,
-    play_on_youtube,
-    search_google,
-    control_media,
-)
+from core.wake_word import wait_for_wake_word
+from tools.router import execute_action
+from ui.hud import JarvisHUD
 
 
 def get_greeting() -> str:
-    hour = datetime.now().hour
+    hour = datetime.datetime.now().hour
     if 5 <= hour < 12:
         return "Good morning sir. All systems are online and ready."
-    elif 12 <= hour < 17:
+    if 12 <= hour < 17:
         return "Good afternoon sir. All systems are online and ready."
-    else:
-        return "Good evening sir. All systems are online and ready."
+    return "Good evening sir. All systems are online and ready."
+
+
+# Actions jinke liye voice se Yes/No confirmation zaroori hai
+SENSITIVE_ACTIONS = {
+    "organize_downloads",
+    "delete_file",
+    "shutdown",
+    "restart",
+}
 
 
 def jarvis_loop(hud: JarvisHUD):
@@ -35,88 +35,96 @@ def jarvis_loop(hud: JarvisHUD):
         if hud.voice_enabled:
             speak(text)
 
+    def confirm_action(prompt_text: str) -> bool:
+        """Destructive/sensitive actions se pehle Yes/No confirmation leta hai."""
+        say(f"{prompt_text} Confirm karein — Yes ya No?")
+        hud.set_status("AWAITING CONFIRMATION", "#f59e0b")
+
+        reply = listen_command(on_status=hud.set_status)
+        if not reply:
+            say("Koi jawab nahi mila, action cancel kar diya.")
+            return False
+
+        reply_lower = reply.lower()
+        if any(w in reply_lower for w in ("yes", "haan", "han", "confirm", "kar do", "proceed")):
+            return True
+
+        say("Theek hai sir, action cancel kar diya.")
+        return False
+
     # Boot greeting (start hote hi bolega)
-    hud.set_status("ONLINE â€” BOOTING", "#22c55e")
+    hud.set_status("ONLINE - BOOTING", "#22c55e")
     say(get_greeting())
+
     while True:
-        # 1. Standby mode â€” Wake word ("jarvis", "jervis", "laadle") YA center circle tap
-        woke_up = wait_for_wake_word(
-            on_status=hud.set_status,
-            manual_event=hud.manual_wake_event,
-        )
-        if not woke_up:
-            continue
+        try:
+            # 1. Standby mode — Wake word ("jarvis", "jervis", etc.) ya Tap Core
+            hud.set_status("STANDBY — SAY 'JARVIS' OR TAP CORE", "#00f0ff")
+            woke_up = wait_for_wake_word(
+                on_status=hud.set_status,
+                manual_event=hud.manual_wake_event,
+            )
+            if not woke_up:
+                continue
 
-        # 2. Wake up & greet
-        say("Yes sir, I am listening.")
+            # 2. Active Listening — Command suno
+            say("Yes sir, I am listening.")
+            hud.set_status("LISTENING...", "#38bdf8")
+            command = listen_command(on_status=hud.set_status)
 
-        # 3. Listen for user command
-        hud.set_status("LISTENING...", "#38bdf8")
-        command = listen()
-        if not command:
-            say("Kuch sunai nahi diya, dubara try karo.")
-            continue
+            if not command:
+                say("Sorry sir, I didn't catch that.")
+                continue
 
-        # 4. Instant exit check
-        if any(word in command.lower() for word in ("exit", "quit", "bye", "sleep")):
-            say("Going to standby mode. Bye sir!")
-            break
+            print(f"[Command heard]: {command}")
+            hud.set_status("THINKING...", "#a855f7")
 
-        # 5. Think with Gemini Brain
-        hud.set_status("THINKING...", "#a855f7")
-        result = think(command)
-        action = result["action"]
-        reply = result["reply"]
+            # 3. Gemini Brain se action + response nikalo
+            result = ask_gemini(command)
 
-        # 6. Speak reply & execute tool
-        say(reply)
+            # Fallback agar ask_gemini plain string return kare
+            if isinstance(result, str):
+                say(result)
+                continue
 
-        if action == "exit":
-            break
-        elif action == "clean":
-            hud.set_status("ORGANIZING DOWNLOADS...", "#f59e0b")
-            organize_folder()
-        elif action == "undo":
-            hud.set_status("UNDOING CHANGES...", "#f59e0b")
-            undo_last_organize()
-        elif action == "search":
-            query = result.get("query", "")
-            if query:
-                hud.set_status("SEARCHING FILES...", "#38bdf8")
-                summary = search_and_summarize(query)
-                say(summary)
+            if not isinstance(result, dict):
+                say("Sorry sir, response samajh nahi aaya.")
+                continue
+
+            action = str(result.get("action", "chat")).lower().strip()
+            response_text = result.get("response") or result.get("reply") or ""
+
+            # 4A. General conversation (chat)
+            if action == "chat":
+                say(response_text or "Maaf kijiye sir, iska jawab mere paas nahi hai.")
+
+            # 4B. Exit / Sleep command
+            elif action in ("exit", "quit", "bye"):
+                say(response_text or "Goodbye sir. Going offline.")
+                break
+
+            # 4C. Destructive / Sensitive actions (confirmation required)
+            elif action in SENSITIVE_ACTIONS:
+                label = action.replace("_", " ")
+                if confirm_action(f"Sir, main {label} karne ja raha hoon."):
+                    tool_result = execute_action(result)
+                    say(tool_result if isinstance(tool_result, str) and tool_result else (response_text or "Ho gaya sir."))
+
+            # 4D. Normal actions (open_app, search, weather, play_youtube, etc.)
             else:
-                say("Kaunsi file dhoondhni hai? Naam clearly batao.")
-        elif action == "open_app":
-            hud.set_status("OPENING APP...", "#38bdf8")
-            msg = open_app(result.get("query", ""))
-            say(msg)
-        elif action == "screenshot":
-            hud.set_status("TAKING SCREENSHOT...", "#38bdf8")
-            msg = take_screenshot()
-            say(msg)
-        elif action == "status":
-            hud.set_status("CHECKING SYSTEM STATUS...", "#38bdf8")
-            msg = get_system_status()
-            say(msg)
-        elif action == "play_yt":
-            hud.set_status("PLAYING ON YOUTUBE...", "#ef4444")
-            msg = play_on_youtube(result.get("query", ""))
-            say(msg)
-        elif action == "google_search":
-            hud.set_status("SEARCHING GOOGLE...", "#38bdf8")
-            msg = search_google(result.get("query", ""))
-            say(msg)
-        elif action == "media":
-            hud.set_status("MEDIA CONTROL...", "#a855f7")
-            msg = control_media(result.get("query", ""))
-            say(msg)
+                if response_text:
+                    say(response_text)
+                tool_result = execute_action(result)
+                if isinstance(tool_result, str) and tool_result:
+                    say(tool_result)
 
-
-def main():
-    hud = JarvisHUD()
-    hud.run_in_thread(lambda: jarvis_loop(hud))
+        except Exception as e:
+            print(f"[JARVIS Loop Error]: {e}")
+            say("Sir, ek chhota error aa gaya, main wapas standby par ja raha hoon.")
 
 
 if __name__ == "__main__":
-    main()
+    hud = JarvisHUD()
+    worker = threading.Thread(target=jarvis_loop, args=(hud,), daemon=True)
+    worker.start()
+    hud.run()
