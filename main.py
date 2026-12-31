@@ -1,8 +1,8 @@
 ﻿import datetime
 import threading
 
-from core.brain import ask_gemini
-from core.listener import listen_command
+from core.brain import think
+from core.listener import listen
 from core.speaker import speak
 from core.wake_word import wait_for_wake_word
 from tools.router import execute_action
@@ -18,7 +18,7 @@ def get_greeting() -> str:
     return "Good evening sir. All systems are online and ready."
 
 
-# Actions jinke liye voice se Yes/No confirmation zaroori hai
+# Actions requiring voice Yes/No confirmation before executing
 SENSITIVE_ACTIONS = {
     "organize_downloads",
     "delete_file",
@@ -29,18 +29,16 @@ SENSITIVE_ACTIONS = {
 
 def jarvis_loop(hud: JarvisHUD):
     def say(text: str):
-        # Answer hamesha HUD par dikhega
         hud.set_status(text, "#22c55e")
-        # Agar VOICE: ON hai tabhi bolega
         if hud.voice_enabled:
             speak(text)
 
     def confirm_action(prompt_text: str) -> bool:
-        """Destructive/sensitive actions se pehle Yes/No confirmation leta hai."""
+        """Asks for Yes/No confirmation over voice before destructive actions."""
         say(f"{prompt_text} Confirm karein — Yes ya No?")
         hud.set_status("AWAITING CONFIRMATION", "#f59e0b")
 
-        reply = listen_command(on_status=hud.set_status)
+        reply = listen(timeout=8, phrase_time_limit=6)
         if not reply:
             say("Koi jawab nahi mila, action cancel kar diya.")
             return False
@@ -52,13 +50,12 @@ def jarvis_loop(hud: JarvisHUD):
         say("Theek hai sir, action cancel kar diya.")
         return False
 
-    # Boot greeting (start hote hi bolega)
     hud.set_status("ONLINE - BOOTING", "#22c55e")
     say(get_greeting())
 
     while True:
         try:
-            # 1. Standby mode — Wake word ("jarvis", "jervis", etc.) ya Tap Core
+            # 1. Standby mode — Wake word or Tap Core
             hud.set_status("STANDBY — SAY 'JARVIS' OR TAP CORE", "#00f0ff")
             woke_up = wait_for_wake_word(
                 on_status=hud.set_status,
@@ -67,10 +64,10 @@ def jarvis_loop(hud: JarvisHUD):
             if not woke_up:
                 continue
 
-            # 2. Active Listening — Command suno
+            # 2. Active Listening
             say("Yes sir, I am listening.")
             hud.set_status("LISTENING...", "#38bdf8")
-            command = listen_command(on_status=hud.set_status)
+            command = listen(timeout=8, phrase_time_limit=10)
 
             if not command:
                 say("Sorry sir, I didn't catch that.")
@@ -79,10 +76,9 @@ def jarvis_loop(hud: JarvisHUD):
             print(f"[Command heard]: {command}")
             hud.set_status("THINKING...", "#a855f7")
 
-            # 3. Gemini Brain se action + response nikalo
-            result = ask_gemini(command)
+            # 3. Gemini Brain
+            result = think(command)
 
-            # Fallback agar ask_gemini plain string return kare
             if isinstance(result, str):
                 say(result)
                 continue
@@ -110,7 +106,7 @@ def jarvis_loop(hud: JarvisHUD):
                     tool_result = execute_action(result)
                     say(tool_result if isinstance(tool_result, str) and tool_result else (response_text or "Ho gaya sir."))
 
-            # 4D. Normal actions (open_app, search, weather, play_youtube, etc.)
+            # 4D. Normal actions (open_app, search, weather, youtube, etc.)
             else:
                 if response_text:
                     say(response_text)
@@ -125,6 +121,4 @@ def jarvis_loop(hud: JarvisHUD):
 
 if __name__ == "__main__":
     hud = JarvisHUD()
-    worker = threading.Thread(target=jarvis_loop, args=(hud,), daemon=True)
-    worker.start()
-    hud.run()
+    hud.run_in_thread(lambda: jarvis_loop(hud))
